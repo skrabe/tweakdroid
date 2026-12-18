@@ -65,8 +65,8 @@ Warnings and what they mean:
   router labels changed. Go to step 5.
 - `feature-flags.json names flags this Droid build does not have` - a flag was
   renamed or removed. Go to step 6.
-- `... not found in this droid version; skipped` (provider router, no-comments
-  gate, custom-model resolver, feature-flag resolver, snapshot override merger)
+- `... not found in this droid version; skipped` (provider router,
+  custom-model resolver, feature-flag resolver, snapshot override merger)
   or `cannot unhide ...` - Droid changed code that a patch anchors on. Go to
   step 7.
 - `system-prompts were extracted from Droid X, but the binary is Droid Y` - run
@@ -119,8 +119,8 @@ module containing position `at`. Useful anchors (string literals, which
 survive minification):
 
 - Flag catalog entries look like `Name:{displayName:"...",statsigName:"...",defaultValue:!1}`.
-- The flag resolver destructures `{statsigName:...,defaultValue:...}` from its
-  first parameter.
+- The core flag resolver takes `(statsigName, opts)` and reads env overrides
+  with `if (v !== void 0 && !opts?.ignoreEnvOverrides) return v;`.
 - The env-override merger calls the env-override reader and copies its result
   into the snapshot object it is given
   (`let a=T();if(!a)return;for(let[o,l]of Object.entries(a))t[o]=l`). In
@@ -174,7 +174,8 @@ tweakdroid --list-settings  # settings.json toggles
 - For hidden commands, compare the top-level `addCommand(...,{hidden:!0})`
   calls with `HIDDEN_COMMANDS` in `src/catalog.mjs`.
 - For settings, check the settings schema (search for a key such as
-  `toolExecutionMode:`) for renamed keys or enum values.
+  `anthropicConversationCacheMode:` or `enableDroidShield:`) for renamed keys or
+  enum values.
 - Some features moved from flags to server-side Statsig dynamic configs, which
   no local flag can force (0.239: `script_tool_models` decides which models may
   run `script_only`; `execute_risk_classifier_shadow` replaced the risk
@@ -188,7 +189,6 @@ bundle and update the regex in `src/index.mjs`:
 
 - feature flags: `FLAG_RESOLVER_*` and `FLAG_SNAPSHOT_*`
 - remap: `applyRouterByokRemap`
-- no-comments: `NO_COMMENTS_*`
 - provider router: `systemMessageBuilder` and `analyzeRouterTargets`
 - unhide: `hiddenCommandSite` and `EXEC_HELP_ANCHOR`
 

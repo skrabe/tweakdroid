@@ -8,11 +8,13 @@ for people who want real prompt replacement instead of append-only overrides.
 It also forces feature flags, routes Auto Model through your own models, and
 edits the settings those features need.
 
-Supported Droid version: **1.6.0** (macOS Mach-O and Linux ELF). Droid 1.6
-ships as hundreds of code-split modules with precompiled bytecode (Bun 1.4);
-tweakdroid patches the modules it needs and leaves the rest as shipped. Droid
-0.211 rebuilt its system prompt from sections, so this release does not patch
-Droid 0.153 or older; use an older tweakdroid commit for those.
+Supported Droid version: **1.37.0** (macOS Mach-O and Linux ELF). Droid 1.37
+ships as hundreds of code-split modules packed in an LZMA2-compressed BGV2
+solid pool with precompiled bytecode (Bun 1.4.5); tweakdroid decompresses the
+JS modules it needs on read, appends only patched modules uncompressed, and
+leaves the rest as shipped. Droid 0.211 rebuilt its system prompt from
+sections, so this release does not patch Droid 0.153 or older; use an older
+tweakdroid commit for those.
 
 ## What it does
 
@@ -28,8 +30,8 @@ Droid 0.153 or older; use an older tweakdroid commit for those.
   with tweakdroid's remap or with Droid's native Auto Model BYOK.
 - Forces any Statsig feature flag on or off, over the server value, for every
   code path that reads it.
-- Edits the Droid settings those features need (`toolExecutionMode`,
-  `outputStyle`, `modelPolicy`, …) in `~/.factory/settings.json`, safely.
+- Edits the Droid settings those features need (`outputStyle`,
+  `anthropicConversationCacheMode`, `modelPolicy`, …) in `~/.factory/settings.json`, safely.
 - Shows Droid's hidden subcommands in `droid --help`.
 - Ships an interactive terminal UI for all of the above, and a skill that walks
   you (or your agent) through bumping tweakdroid to a new Droid version.
@@ -72,7 +74,7 @@ Seven views, driven with the arrow keys:
   remap, see below). Flags malformed (dotted-name) models.
 - **Native Auto BYOK** — Droid's own Auto Model BYOK: the `modelPolicy` gate
   and which custom model serves each label.
-- **Feature Flags** — force any of Droid's 331 Statsig flags ON or OFF (space
+- **Feature Flags** — force any of Droid's 521 Statsig flags ON or OFF (space
   cycles not forced → ON → OFF). Shows the server's last value, the factory
   default, and notes on what the notable flags do and what else they need.
 - **Droid Settings** — the `settings.json` keys behind those features.
@@ -215,7 +217,7 @@ tweakdroid --list-flags
 Force flags (saved to `feature-flags.json`; `--apply` patches them in):
 
 ```bash
-tweakdroid --flag alloy_fast=on --flag nested_task_delegation=off --flag cli_rules_engine=default
+tweakdroid --flag alloy_fast=on --flag droid_shield_2.0=off --flag cli_rules_engine=default
 tweakdroid --apply
 ```
 
@@ -233,7 +235,7 @@ except for `outputStyle`, which has a style named `default`):
 
 ```bash
 tweakdroid --list-settings
-tweakdroid --setting toolExecutionMode=script_only --setting outputStyle=concise
+tweakdroid --setting anthropicConversationCacheMode=1h --setting outputStyle=concise
 tweakdroid --setting outputStyle=unset
 ```
 
@@ -273,13 +275,13 @@ reroutes the router's calls (its classifier and the model it picks) to your
 
 It works by remapping model ids at the top of Droid's custom-model resolver. The
 mapping lives in `~/.tweakdroid/router-byok-map.json`: Factory model id →
-one of your `custom:` ids. Droid 1.6.0 emits these labels:
+one of your `custom:` ids. Droid 1.37.0 emits these labels:
 
-- candidates: `claude-opus-5-5`, `gpt-6.1-sol`, `kimi-k3`, `glm-5.3`,
+- candidates: `claude-opus-5-5`, `gpt-6.1-sol`, `kimi-k3.1-pro`, `glm-5.3`,
   `gpt-6-luna`, `deepseek-v4.1-flash-1017`, `minimax-m3.1-flash`
 - classifier: the first id the account may use from `gpt-5.4-mini-fast`,
   `gpt-5.4-mini`, `gpt-6-luna`, `gpt-5.6-luna`, `claude-haiku-4-5-20251001`,
-  `glm-5.3`, …
+  `glm-5.3`, `glm-5.2`, `kimi-k3.1-pro`, …
 - auto-fast (only with the `alloy_fast` flag): `claude-opus-5-5-fast`,
   `gpt-6.1-sol-ultrafast`, `gpt-6-luna-fast`
 
@@ -287,7 +289,7 @@ one of your `custom:` ids. Droid 1.6.0 emits these labels:
 {
   "claude-opus-5-5": "custom:CC:-Opus-4.8-(Max)-36",
   "gpt-6.1-sol": "custom:GPT-5.5-(High)-41",
-  "kimi-k3": "custom:GPT-5.5-(High)-41",
+  "kimi-k3.1-pro": "custom:GPT-5.5-(High)-41",
   "glm-5.3": "custom:GPT-5.5-(High)-41",
   "gpt-6-luna": "custom:GPT-5.3-Codex-Spark-43",
   "deepseek-v4.1-flash-1017": "custom:GPT-5.3-Codex-Spark-43",
@@ -309,7 +311,7 @@ Factory can also replace the candidate list at runtime (the
 Every value must be a `custom:` id exactly as Droid reports it (run
 `droid exec -m x --list-tools` to list them). Edit the file directly or use the
 **Model Router** view, then `--apply`. An empty/absent file leaves the router
-untouched. Droid 1.6 always offers Auto Model (`auto`); force the
+untouched. Droid 1.37 always offers Auto Model (`auto`); force the
 `alloy_fast` flag below for `auto-fast`.
 Droid also has a native BYOK mode for Auto Model; see
 [Native Auto Model BYOK](#native-auto-model-byok) for how the two combine.
@@ -353,7 +355,7 @@ flags). Some flags also need a setting; see the table below.
 
 ## Native Auto Model BYOK
 
-Droid 1.6.0 has its own BYOK mode for Auto Model ("Auto Model Full BYOK"; its
+Droid 1.37.0 has its own BYOK mode for Auto Model ("Auto Model Full BYOK"; its
 `alloy_byok` flag is no longer read). For each Auto Model label (a built-in
 model id such as `claude-opus-5-5`), Droid uses the first custom model in `settings.json` that has
 `"useInRouter": true` and `"baseModelId": "<label>"`, for candidates, the
@@ -439,11 +441,9 @@ Droid afterwards.
 
 | Key | Values (Droid default) | Needs flag | What it does |
 |---|---|---|---|
-| `toolExecutionMode` | `direct_only`, `script_only` (`script_only` for models on Factory's `script_tool_models` list, else `direct_only`) | — | How new sessions call tools: normal calls, or most tools only inside the Script tool. Only models on Factory's server-side `script_tool_models` list honor it; every other model runs `direct_only`. |
-| `allowSubagentsInScripts` | bool (`false`) | — | Lets Script call the Task tool in `script_only` sessions. |
-| `outputStyle` | `default`, `concise`, or a custom style id (`default`) | `output_style_setting` | Appends the style to the system prompt in interactive TUI sessions (not exec, ACP, subagents). Custom styles: `~/.factory/output-styles/*.md`, picked in Droid's `/settings` or set by id with `--setting outputStyle=<id>`. |
-| `enableOneHourAnthropicCaching` | bool (`false`) | `one_hour_anthropic_caching` | 1-hour Anthropic cache TTL on the system prompt and tools. |
-| `enableDroidShield` | bool (`true`) | — | Secret scan before git commit/push (`droid_shield_2.0` adds classifiers). |
+| `outputStyle` | `default`, `concise`, or a custom style id (`default`) | — | Appends the style to the system prompt in interactive TUI sessions (not exec, ACP, subagents). Custom styles: `~/.factory/output-styles/*.md`, picked in Droid's `/settings` or set by id with `--setting outputStyle=<id>`. |
+| `anthropicConversationCacheMode` | `5m`, `1h`, `5m-1h-keepalive` (`5m`) | `one_hour_anthropic_caching` | Anthropic prompt-cache TTL mode: 5-minute TTL, 1-hour TTL, or 5-minute TTL with a background 1-hour keepalive/promotion request in daemon sessions. Replaces the removed `enableOneHourAnthropicCaching` key. |
+| `enableDroidShield` | bool (`false`) | — | Secret scan before git commit/push (`droid_shield_2.0` adds classifiers). |
 | `modelPolicy.allowFactoryRouterByok` | bool (`false`) | — | Gate for native Auto Model BYOK. |
 | `modelPolicy.factoryRouterByokOnly` | bool (`false`) | — | Native BYOK only; nothing falls through to Factory. |
 
@@ -459,40 +459,40 @@ which `--restore` flips back.
 |---|---|---|
 | `statusline-probe` | Runs your `statusLine` command once under Droid's 5 s budget and prints JSON. | — |
 | `rules` | `droid rules check [--file] [--command] [--json]` validates Execute-command permission rules, runs their self-tests, and previews the decision for one command. | — |
+| `document` | `droid document export <spec> [output] [--browser <path>]` renders `*.xlsx.json`, `*.pdf.json`, `*.docx.json`, or `*.pptx.html` to Excel, PDF, Word, or PowerPoint. | — (Chromium for slides) |
 | `wiki-read`, `wiki-search`, `wiki-upload` | Read, search, or upload a repository's Factory wiki. | Factory login and wiki access |
 | `pull-request` | Lease, validate, submit, or release a pull-request layer manifest (used by Factory's PR reviewer sessions). | Factory backend, except `manifest-validate` |
 | `record-triage-input` | Reports a triage automation run's consumed-message count to Software Factory. | Factory login, Software Factory for your org |
-| `exec-script-options` | Adds `--tool-execution-mode` and `--[no-]allow-subagents-in-scripts` to `droid exec --help` (a hand-written help text). | a model on Factory's `script_tool_models` list for them to do anything |
+| `exec-script-options` | Adds `--tool-execution-mode` to `droid exec --help` (a hand-written help text). | — |
 
 Not offered: `push-git-ai-notes` and `git-ai-checkpoint-hook` are legacy
 no-op hook targets, `session-index-refresh` and `exit-courier` are maintenance
 processes Droid starts itself (and are registered in a form the unhide patch
-cannot match), `dataset` and `space` answer "unknown command" unless their
-flag (`auto_eval_pipeline`, `missions_v2`) is on and are registered through a
-helper the unhide patch cannot match, and `tui` is what plain `droid` already
-runs. `--append-system-prompt` and
+cannot match), `task`, deprecated `dataset`, `space`, `import`, and
+`automation` answer "unknown command" unless their flag (`auto_eval_pipeline`,
+`missions_v2`, `external_import`, `automation_memory_tools`) is on and are
+registered through a helper the unhide patch cannot match, and `tui` is what
+plain `droid` already runs. `--append-system-prompt` and
 `--append-system-prompt-file` are not hidden (both `droid` and `droid exec`
 list them).
 
 ## Toggles reference
 
-Notable flags in Droid 1.6.0, what forcing them does, and how tweakdroid
+Notable flags in Droid 1.37.0, what forcing them does, and how tweakdroid
 applies them. Every flag goes through the two flag patches above.
 
 | Flag | ON does | Also needs | Notes |
 |---|---|---|---|
-| `alloy`, `alloy_byok` | Nothing: 1.6.0 no longer reads them (`auto` is always offered; native BYOK depends only on `modelPolicy.allowFactoryRouterByok`). | — | still in the flag catalog |
+| `alloy`, `alloy_byok` | Nothing: 1.37.0 no longer reads them (`auto` is always offered; native BYOK depends only on `modelPolicy.allowFactoryRouterByok`). | — | still in the flag catalog |
 | `alloy_fast` | Adds `auto-fast` (Auto Model over `-fast` variants). | access to the `-fast` candidates | map the `-fast` labels too |
-| `automations_v2` | Nothing: 1.6.0 always registers local `/automations` and the automation tools. | — | still in the flag catalog |
-| `communication_prompt_v2` | Swaps prompt section 60 for 61 (Communication v2). | — | TUI, ACP, exec |
-| `output_style_setting` | Appends the selected output style; Output style row in `/settings`. | `outputStyle` | TUI sessions only |
-| `one_hour_anthropic_caching` | 1-hour cache TTL. | `enableOneHourAnthropicCaching` | in daemon sessions also a background cache-promotion request (an extra model call) |
-| `mid_conversation_tool_changes` | Deferred tools load without breaking the prompt cache. | deferred tools, supported model | Anthropic BYOK customs excluded; GPT-5.4+ customs included |
+| `automations_v2` | Nothing: 1.37.0 always registers local `/automations` and the automation tools. | — | still in the flag catalog |
+| `output_style_setting` | Nothing: 1.37.0 no longer reads it (`outputStyle` and `/settings` Output style are always available). | — | still in the flag catalog |
+| `one_hour_anthropic_caching` | Enables `anthropicConversationCacheMode` (`1h` or `5m-1h-keepalive`); while off, Droid stays on `5m`. | `anthropicConversationCacheMode` | `5m-1h-keepalive` sends a background cache-promotion request in daemon sessions |
+| `mid_conversation_tool_changes` | Deferred tools load without breaking the prompt cache. | deferred tools, supported model | Anthropic BYOK customs excluded; supported OpenAI customs included |
 | `cli_rules_engine` | Compiled rules engine for Execute allow/ask/block. | — | optional `permissionRules` setting |
-| `droid_shield_2.0` | Factory-hosted risk classifiers on git commit/push; scans background git too. | `enableDroidShield`, Factory backend | without the backend the plain secret scan decides |
-| `software_factory` | Nothing: 1.6.0 dropped the Software Factory skills and the `software-factory` command. | — | still in the flag catalog |
-| `wiki` | Nothing: 1.6.0 always registers the wiki skills and `wiki-*` commands. | — | still in the flag catalog |
-| `nested_task_delegation` | Concurrency limits for Task subagents. | — | dead as a feature in 1.6.0: nesting depth is clamped to 1 |
+| `droid_shield_2.0` | Factory-hosted risk classifiers on git commit/push; scans background git too. | `enableDroidShield: true` (off by default in 1.37.0), Factory backend | without the backend the plain secret scan decides |
+| `software_factory` | Nothing: 1.37.0 dropped the Software Factory skills and the `software-factory` command. | — | still in the flag catalog |
+| `wiki` | Nothing: 1.37.0 always registers the wiki skills and `wiki-*` commands. | — | still in the flag catalog |
 
 ## Typical workflow
 
@@ -531,12 +531,13 @@ restoration. Your installed binary and personal configuration are untouched.
 - Works on macOS Mach-O and Linux ELF Droid binaries. On Linux the codesign
   step is skipped.
 - tweakdroid sees Droid's JavaScript modules as one text, the bundle: every
-  module in table order, each after a `/*twd-chunk <name>*/` line. Patching
+  module in table order, each after a `/*twd-chunk <name>*/` line (decompressing
+  BGV2 LZMA2 solid-pool blocks on read). Patching
   never moves Droid's own bytes, because Bun's tables (source hashes, shared
   bytecode, the prelinked module graph) point into them by offset. A patched
-  module's new text is appended after Bun's data with a record of what was
-  replaced, and that module loses its precompiled bytecode so Bun runs the new
-  text (only the few modules tweakdroid touches are parsed at startup).
+  module's new text is appended uncompressed after Bun's data with a record of
+  what was replaced, and that module loses its precompiled bytecode so Bun runs
+  the new text (only the few modules tweakdroid touches are parsed at startup).
   `--restore` drops the appended part and puts the recorded values back, which
   gives back the factory Bun data byte for byte. The Mach-O segment grows when
   the appended text does not fit its spare room; the file layout around the Bun
@@ -557,7 +558,7 @@ restoration. Your installed binary and personal configuration are untouched.
   binary.
 - `--apply` syntax-checks every patched module before writing, and checks that
   restoring it gives back the exact factory bundle; it leaves the binary
-  untouched if either fails. Code patches (flags, remap, no-comments, provider
+  untouched if either fails. Code patches (flags, remap, provider
   router, unhide) have recognizable forms, so `--restore` removes every one of
   them from the binary alone, and every code pattern must match exactly once or
   the patch is refused.
@@ -579,14 +580,15 @@ Droid builds the system message from two blocks plus conditional extras:
      orchestrator skill (`51`). Interactive mission orchestrators use `02` plus
      `51`; mission workers use `03` plus `54`.
 3. Extras: `64` when TodoWrite is available, `65` for registry models flagged
-   batchTodoWrite, `66` for service accounts, `12` (no-comments), Gemini-only
-   `08`-`10`, and the output style (`70` for the concise style).
+   batchTodoWrite, `66` for service accounts, `12` (no-comments, always appended
+   except for mission orchestrators), Gemini-only `08`-`10`, and the output
+   style (`70` for the concise style).
 
 `02` and `03` are templates: their `{{1}}`, `{{2}}`, `{{3}}` are the harness
 (`58`, which itself includes `62` or, in airgap mode, `63`), "Working in
-repositories" (`59`), and Communication (`60`) sections. With the
-`communication_prompt_v2` flag, Droid swaps the text of `60` for `61`. Edit a
-section file to change it everywhere, or drop the placeholder from `02`/`03`.
+repositories" (`59`), and Communication (`60`) sections (plus additional
+guidance blocks such as Independent judgment). Edit a section file to change
+it everywhere, or drop the placeholder from `02`/`03`.
 
 ## Per-provider prompts
 
@@ -603,15 +605,6 @@ instead. That covers exec and mission sessions, interactive mission
 orchestrators (`02` plus `51`, using the all-providers `02`), and sessions
 started with `--append-system-prompt` (Droid then passes the base `02` with
 your text appended).
-
-## no_comments for every model
-
-Droid appends the no-comments block (`12`) only for registry models whose
-`systemPromptReminders` include `no-comments`: the Anthropic frontier models.
-Droid 0.211 maps BYOK customs onto their registry model by name, so a custom
-`claude-opus-4-8` already gets it, but GPT customs and customs with unknown
-model names do not. `--apply` widens the gate so every model gets the block;
-`--restore` narrows it back.
 
 ## Injected runtime prompts
 

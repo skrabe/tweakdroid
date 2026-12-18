@@ -3,9 +3,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import LIEF from 'node-lief';
+import { lzma2 } from '@napi-rs/lzma';
 import { HIDDEN_COMMANDS, FLAG_NOTES, SETTINGS } from './catalog.mjs';
 import { readFactorySettings, updateFactorySettings, factorySettingsPath, getPath } from './factory-settings.mjs';
 import { nativeByokStatus, assignNativeByok, unassignNativeByok } from './native-byok.mjs';
@@ -65,7 +67,7 @@ const PROMPTS = [
     provider: 'all',
     mode: 'interactive',
     description:
-      'Second system block for the TUI and ACP sessions, and the base of mission-orchestrator sessions. {{N}} placeholders are the harness, repository, and communication sections (files 58-61).',
+      'Second system block for the TUI and ACP sessions, and the base of mission-orchestrator sessions. {{N}} placeholders are the harness, repository, and communication sections (files 58-60).',
   },
   ...PROVIDERS.map((provider) => ({
     id: `main_interactive_${provider}`,
@@ -120,12 +122,12 @@ const PROMPTS = [
   },
   {
     id: 'no_comments',
-    file: '12-no-comments__built-in-only__all-providers.md',
-    fingerprint: 'Comments: add one only when the reason behind the code is not obvious',
+    file: '12-no-comments__always__all-providers.md',
+    fingerprint: 'Add a code comment only when the reason behind the code is not obvious',
     provider: 'all',
-    mode: 'built-in-only',
+    mode: 'always',
     description:
-      'Appended for registry models tagged no-comments (Anthropic frontier models, including BYOK customs Droid maps onto them). `--apply` extends it to every model.',
+      'Appended for every model (except mission orchestrator sessions).',
   },
   injected('13', 'reminder-worker-resume', 'reminder_worker_resume',
     'You were interrupted mid-work. Continue where you left off.',
@@ -169,9 +171,12 @@ const PROMPTS = [
   injected('34', 'notification-git-worktree', 'notification_git_worktree',
     'You are working inside a git worktree at ',
     'Reminder describing the active git worktree.'),
-  injected('35', 'reminder-ide-active-file', 'reminder_ide_active_file',
-    ' in the IDE.',
-    'Reminder noting the file the user has open in the IDE. Keep the opening words: Droid recognizes old copies of this reminder by them.'),
+  {
+    ...injected('35', 'reminder-ide-active-file', 'reminder_ide_active_file',
+      'The user opened the file ',
+      'Reminder noting the file the user has open in the IDE or Factory app. Keep the opening words: Droid recognizes old copies of this reminder by them.'),
+    contentMatch: /^The user opened the file \{\{1\}\} in \{\{2\}\}\.$/,
+  },
   injected('36', 'reminder-ide-file-modified-single', 'reminder_ide_file_modified_single',
     'has been modified externally since you last accessed it.',
     'IDE reminder: a single file changed externally.'),
@@ -215,7 +220,7 @@ const PROMPTS = [
     'You are the architect and manager of a multi-agent mission. You design the architecture, plan the work, design the system of workers that will build it',
     'Mission-orchestrator skill prompt.'),
   injected('54', 'system-prompt-mission-worker', 'system_prompt_mission_worker',
-    'Your initial user message contains the worker skill you must invoke and follow.',
+    'Your initial user message names the worker skill that defines your procedures.',
     'Mission-worker system prompt (appended to the exec prompt for worker sessions).'),
   injected('56', 'other-spec-plan-not-approved', 'other_spec_plan_not_approved',
     'Plan not approved - remaining in Spec Mode. Provide feedback to refine the spec.',
@@ -243,19 +248,11 @@ const PROMPTS = [
   {
     id: 'section_communication',
     file: '60-section-communication__always__all-providers.md',
-    fingerprint: '# Communication\n- In final responses',
+    fingerprint: '# Communication\nThese rules cover prose shown to the user',
     provider: 'all',
     mode: 'always',
     description:
-      'Communication section interpolated into 02 and 03. When the communication_prompt_v2 flag is on, Droid swaps this exact text for file 61.',
-  },
-  {
-    id: 'section_communication_v2',
-    file: '61-section-communication-v2__flag-only__all-providers.md',
-    fingerprint: '# Communication\nThese rules cover prose shown to the user',
-    provider: 'all',
-    mode: 'flag',
-    description: 'Replacement for file 60 when the communication_prompt_v2 feature flag is on.',
+      'Communication section interpolated into the interactive (02) and exec (03) prompts.',
   },
   {
     id: 'section_factory_docs',
@@ -301,8 +298,8 @@ const PROMPTS = [
     'IMPORTANT: You may be ending the turn, but the TodoWrite plan still has open items.',
     'Reminder injected when the model ends a turn while todo items are still open.'),
   injected('68', 'reminder-spec-mode-active', 'reminder_spec_mode_active',
-    'Spec mode is active. Do NOT edit files',
-    'First paragraph of the spec-mode reminder (read-only rules).'),
+    'Do NOT edit files, change configuration, make commits,',
+    'First paragraph of the spec-mode reminder (read-only rules). {{1}} is "Spec mode is active.".'),
   injected('69', 'reminder-spec-mode-askuser', 'reminder_spec_mode_askuser',
     'Use the AskUser tool to gather requirements, clarify decisions',
     'Spec-mode reminder paragraph added when AskUser is available (TUI, not ACP).'),
@@ -312,7 +309,7 @@ const PROMPTS = [
     fingerprint: 'The user prefers minimal prose.',
     provider: 'all',
     mode: 'setting',
-    description: 'Built-in "concise" output style, appended as the last system block when outputStyle is concise (output_style_setting flag).',
+    description: 'Built-in "concise" output style, appended as the last system block when outputStyle is concise.',
   },
   {
     id: 'subagent_contract',
@@ -559,17 +556,93 @@ function getBunData(binary) {
   throw new Error(`Unsupported binary format: ${binary.format}`);
 }
 
+function openBgv2Pool(bunData, bunOffsets, moduleCount) {
+  const flags = bunOffsets.flags;
+  if (!(flags & FLAG_HAS_BGV2_POOL)) return null;
+  let at = bunOffsets.modulesPtr.offset + bunOffsets.modulesPtr.length;
+  if (flags & FLAG_HAS_SOURCE_HASHES) at += moduleCount * 4;
+  if (flags & FLAG_HAS_BUILTIN_BYTECODE) at += 4 + bunData.readUInt32LE(at) * 12;
+  if (flags & FLAG_HAS_BYTECODE_STRING_TABLE) at += 8;
+  if (flags & FLAG_HAS_STARTUP_MODULE_COUNT) at += 4;
+  if (flags & FLAG_HAS_MODULE_INFO_STRING_TABLE) at += 8;
+  if (flags & FLAG_HAS_PRELINKED_MODULE_GRAPH) at += 12 + bunData.readUInt32LE(at + 8) * 4;
+  if (flags & FLAG_HAS_RUNTIME_OPTIONS) at += 8;
+  if (flags & FLAG_HAS_LINKED_BYTECODE_PAYLOAD) at += 32;
+  if (flags & FLAG_HAS_COMPILED_PROGRAM) {
+    throw new Error('Unsupported Bun graph flag HAS_COMPILED_PROGRAM with BGV2 pool');
+  }
+  const pool = getStringPointerContent(bunData, parseStringPointer(bunData, at));
+  if (pool.length < 16 || !pool.subarray(0, 4).equals(BGV2_MAGIC)) {
+    throw new Error('BGV2 solid pool header not found at expected graph offset');
+  }
+  const blockCount = pool.readUInt32LE(4);
+  const entryCount = pool.readUInt32LE(8);
+  const entriesStart = 16 + blockCount * 16;
+  const dataStart = entriesStart + entryCount * 12;
+  const cache = new Map();
+  return (index, expectedLength) => {
+    if (index >= entryCount) {
+      throw new Error(`BGV2 entry index ${index} out of range (${entryCount})`);
+    }
+    const ep = entriesStart + index * 12;
+    const blockIndex = pool.readUInt32LE(ep);
+    const offset = pool.readUInt32LE(ep + 4);
+    const length = pool.readUInt32LE(ep + 8);
+    if (length !== expectedLength) {
+      throw new Error(`BGV2 entry ${index} length mismatch (${length} !== ${expectedLength})`);
+    }
+    let block = cache.get(blockIndex);
+    if (!block) {
+      if (blockIndex >= blockCount) {
+        throw new Error(`BGV2 block index ${blockIndex} out of range (${blockCount})`);
+      }
+      const bp = 16 + blockIndex * 16;
+      const compOff = pool.readUInt32LE(bp);
+      const compLen = pool.readUInt32LE(bp + 4);
+      const uncompLen = pool.readUInt32LE(bp + 8);
+      const blockFlags = pool.readUInt32LE(bp + 12);
+      const codec = blockFlags & 0xff;
+      const filter = blockFlags >>> 8;
+      if (filter !== 0) {
+        throw new Error(`Unsupported BGV2 filter 0x${filter.toString(16)} on block ${blockIndex}`);
+      }
+      const comp = pool.subarray(dataStart + compOff, dataStart + compOff + compLen);
+      if (codec === 0) block = comp;
+      else if (codec === 1) block = zlib.zstdDecompressSync(comp);
+      else if (codec === 2) block = lzma2.decompressSync(comp);
+      else throw new Error(`Unsupported BGV2 codec ${codec} on block ${blockIndex}`);
+      if (block.length !== uncompLen) {
+        throw new Error(`BGV2 block ${blockIndex} size mismatch (${block.length} !== ${uncompLen})`);
+      }
+      cache.set(blockIndex, block);
+    }
+    return block.subarray(offset, offset + length);
+  };
+}
+
 function readModules(bunData, bunOffsets, moduleStructSize) {
   const modulesBytes = getStringPointerContent(bunData, bunOffsets.modulesPtr);
   const count = Math.floor(modulesBytes.length / moduleStructSize);
+  const bgv2 = openBgv2Pool(bunData, bunOffsets, count);
   const modules = [];
   for (let i = 0; i < count; i++) {
     const mod = parseModule(modulesBytes, i * moduleStructSize, moduleStructSize);
+    let contentsBytes;
+    if (mod.encoding >= ENCODING_BGV2_BASE) {
+      if (mod.loader === LOADER_JS && mod.contents.length > 0) {
+        if (!bgv2) throw new Error(`Module ${i} uses BGV2 encoding ${mod.encoding} without a BGV2 pool`);
+        contentsBytes = bgv2(mod.contents.offset, mod.contents.length);
+      } else {
+        contentsBytes = Buffer.alloc(0);
+      }
+    } else {
+      contentsBytes = getStringPointerContent(bunData, mod.contents);
+    }
     modules.push({
       ...mod,
       index: i,
       nameBytes: getStringPointerContent(bunData, mod.name),
-      contentsBytes: getStringPointerContent(bunData, mod.contents),
+      contentsBytes,
       sourcemapBytes: getStringPointerContent(bunData, mod.sourcemap),
       bytecodeBytes: getStringPointerContent(bunData, mod.bytecode),
       moduleInfoBytes: getStringPointerContent(bunData, mod.moduleInfo),
@@ -589,6 +662,8 @@ function readModules(bunData, bunOffsets, moduleStructSize) {
 const LOADER_JS = 1;
 const ENCODING_LATIN1 = 1;
 const ENCODING_UTF16 = 2;
+const ENCODING_BGV2_BASE = 3;
+const BGV2_MAGIC = Buffer.from('BGV2');
 const CHUNK_SEPARATOR = /\n\/\*twd-chunk ([^*\n]+)\*\/\n/;
 const chunkHeader = (name) => `\n/*twd-chunk ${name}*/\n`;
 
@@ -597,9 +672,10 @@ function isJsModule(mod) {
 }
 
 function moduleText(mod) {
-  return mod.encoding === ENCODING_UTF16
+  const encoding = mod.encoding >= ENCODING_BGV2_BASE ? mod.encoding - ENCODING_BGV2_BASE : mod.encoding;
+  return encoding === ENCODING_UTF16
     ? mod.contentsBytes.toString('utf16le')
-    : mod.contentsBytes.toString(mod.encoding === ENCODING_LATIN1 ? 'latin1' : 'utf8');
+    : mod.contentsBytes.toString(encoding === ENCODING_LATIN1 ? 'latin1' : 'utf8');
 }
 
 function bundleSource(modules) {
@@ -644,6 +720,15 @@ function getSource(binaryPath) {
 const TWD_MAGIC = Buffer.from('TWDBUN01');
 const FLAG_SOURCE_TEXT_CONTIGUOUS = 1 << 4;
 const FLAG_HAS_SOURCE_HASHES = 1 << 5;
+const FLAG_HAS_BUILTIN_BYTECODE = 1 << 6;
+const FLAG_HAS_BYTECODE_STRING_TABLE = 1 << 7;
+const FLAG_HAS_STARTUP_MODULE_COUNT = 1 << 8;
+const FLAG_HAS_MODULE_INFO_STRING_TABLE = 1 << 9;
+const FLAG_HAS_PRELINKED_MODULE_GRAPH = 1 << 11;
+const FLAG_HAS_RUNTIME_OPTIONS = 1 << 12;
+const FLAG_HAS_LINKED_BYTECODE_PAYLOAD = 1 << 13;
+const FLAG_HAS_COMPILED_PROGRAM = 1 << 14;
+const FLAG_HAS_BGV2_POOL = 1 << 15;
 
 function moduleTableEntry(bunOffsets, moduleStructSize, index) {
   return bunOffsets.modulesPtr.offset + index * moduleStructSize;
@@ -1028,6 +1113,20 @@ function locateLiteral(source, prompt) {
   }
   const label = JSON.stringify(prompt.fingerprint.slice(0, 60));
   if (hits.length === 0) return null;
+  if (prompt.contentMatch) {
+    const matched = [];
+    for (const hit of hits) {
+      const literal = enclosingLiteral(source, hit);
+      if (!literal) continue;
+      const content = literalContent(literal);
+      if (content.content.includes(prompt.fingerprint) && prompt.contentMatch.test(content.content)) {
+        matched.push({ ...literal, ...content });
+      }
+    }
+    if (matched.length === 0) return null;
+    if (matched.length > 1) throw new Error(`${prompt.file}: fingerprint ${label} is not unique (${matched.length} matching literals)`);
+    return matched[0];
+  }
   if (hits.length > 1) throw new Error(`${prompt.file}: fingerprint ${label} is not unique (${hits.length} hits)`);
   const literal = enclosingLiteral(source, hits[0]);
   if (!literal) {
@@ -1165,7 +1264,6 @@ function restoreSource(source) {
     throw new Error('This binary has tweakdroid markers from an older tweakdroid that cannot be undone in place; reinstall Droid (`droid update`) and re-apply.');
   }
   next = stripProviderRouter(next);
-  next = applyNoCommentsForAll(next, false).source;
   next = applyRouterByokRemap(next, {}, false).source;
   next = applyFeatureFlagsPatch(next, {}, true).source;
   next = stripUnhide(next);
@@ -1182,7 +1280,6 @@ function isPatched(source) {
     source.includes('let twdFS=') ||
     source.includes(UNHIDE_MARK) ||
     source.includes(EXEC_HELP_MARK) ||
-    noCommentsWidened(source) ||
     applyRouterByokRemap(source, {}, false).patched
   );
 }
@@ -1345,13 +1442,13 @@ function freeIdentifiers(expr) {
 function analyzeRouterTargets(source, mainLiteral) {
   const builder = systemMessageBuilder(source);
   const ov = escapeRegex(builder.override);
-  const mains = [...builder.body.matchAll(new RegExp(`(${IDENT})=${ov}\\?\\?(${IDENT})\\(\\)`, 'g'))];
+  const mains = [...builder.body.matchAll(new RegExp(`(?<![\\w$.])${ov}\\?\\?(${IDENT})\\(\\)`, 'g'))];
   if (mains.length !== 1) throw new Error(`System-message builder: expected one "${builder.override}??main()" expression, found ${mains.length}`);
   // The identity block opens the block list; the main block after it may wrap
   // the main prompt (Droid appends extra sections for some models).
   const ids = [...builder.body.matchAll(new RegExp(`\\[\\{type:"text",text:(${IDENT})\\},\\{type:"text",text:`, 'g'))];
   if (ids.length !== 1) throw new Error(`System-message builder: expected one [identity, main] block list, found ${ids.length}`);
-  const [mainExpr, mainLocal, mainFn] = mains[0];
+  const [mainExpr, mainFn] = mains[0];
 
   const wrapper = functionBody(source, mainFn, builder.bodyStart);
   if (!wrapper) throw new Error(`Main prompt function ${mainFn} not found (or declared more than once)`);
@@ -1389,7 +1486,7 @@ function analyzeRouterTargets(source, mainLiteral) {
       throw new Error(`Prompt 02 reads "${name}", which the system-message builder shadows; the router cannot copy it`);
     }
   }
-  return { builder, mainExpr, mainLocal, mainFn, identityVar: ids[0][1], identityExpr: ids[0][0], templateParams: params.join(','), templateArgs };
+  return { builder, mainExpr, mainFn, identityVar: ids[0][1], identityExpr: ids[0][0], templateParams: params.join(','), templateArgs };
 }
 
 // Prompt files cannot reliably carry trailing newlines (editors add or strip
@@ -1435,7 +1532,7 @@ function applyProviderRouter(source, dir, factory) {
     `${ROUTER_START}var twd_provider_prompts={pick(m){return this.v[m==="openai"?"openai":m==="google"?"google":"anthropic"]},` +
     `identity(m){return this.pick(m).identity},main(m){return this.pick(m).main(${t.templateArgs})},v:{${entries}}};${ROUTER_END}`;
 
-  const routedMain = `${t.mainLocal}=${t.builder.override}??(twd_provider_prompts.main(${ROUTER_PROVIDER})??${t.mainFn}())`;
+  const routedMain = `${t.builder.override}??(twd_provider_prompts.main(${ROUTER_PROVIDER})??${t.mainFn}())`;
   const idNeedle = `text:${t.identityVar}}`;
   const idAt = t.identityExpr.indexOf(idNeedle);
   const routedIdentity =
@@ -1457,46 +1554,6 @@ function applyProviderRouter(source, dir, factory) {
       source.slice(t.builder.bodyEnd),
     routed,
   };
-}
-
-// ---------------------------------------------------------------------------
-// no_comments for every model. Droid appends prompt 12 only for registry models
-// whose systemPromptReminders include "no-comments" (Anthropic frontier models,
-// and BYOK customs Droid maps onto them). --apply widens the gate to every
-// model so GPT and unmapped custom models get it too; --restore narrows it back.
-// The gate is searched for only inside the system-message builder.
-
-const NO_COMMENTS_ORIG_RE = new RegExp(`if\\((${IDENT})\\.has\\("no-comments"\\)\\)`, 'g');
-const NO_COMMENTS_PATCHED_RE = new RegExp(`if\\((${IDENT})\\.has\\("no-comments"\\)\\|\\|!0\\)`, 'g');
-
-// The builder's body span, or null when this Droid build has no recognizable
-// system-message builder (the gate patch is then skipped, not fatal).
-function builderSpanOrNull(source) {
-  try {
-    return systemMessageBuilder(source);
-  } catch {
-    return null;
-  }
-}
-
-function noCommentsWidened(source) {
-  const builder = builderSpanOrNull(source);
-  if (!builder) return false;
-  return codeMatches(source, NO_COMMENTS_PATCHED_RE, builder.bodyStart, builder.bodyEnd).length > 0;
-}
-
-function applyNoCommentsForAll(source, enabled) {
-  const builder = builderSpanOrNull(source);
-  if (!builder) return { source, skipped: true };
-  const patched = codeMatches(source, NO_COMMENTS_PATCHED_RE, builder.bodyStart, builder.bodyEnd);
-  const orig = codeMatches(source, NO_COMMENTS_ORIG_RE, builder.bodyStart, builder.bodyEnd);
-  const all = [...patched, ...orig];
-  if (all.length === 0) return { source, skipped: true };
-  if (all.length > 1) throw new Error(`no-comments gate is ambiguous (${all.length} matches in the system-message builder)`);
-  const [m] = all;
-  const target = enabled ? `if(${m[1]}.has("no-comments")||!0)` : `if(${m[1]}.has("no-comments"))`;
-  if (m[0] === target) return { source, changed: false };
-  return { source: source.slice(0, m.index) + target + source.slice(m.index + m[0].length), changed: true };
 }
 
 function buildSectionData(bunBuffer, headerSize) {
@@ -2016,8 +2073,9 @@ function readFeatureFlags(dir) {
 //     handed to child processes) then sees the forced values too. The disk
 //     cache is written before this point, so it keeps the server's values.
 // Absent flags fall through to normal resolution.
-const FLAG_RESOLVER_HEAD = `function (${IDENT})\\((${IDENT})((?:,${IDENT})*)\\)\\{`;
-const FLAG_RESOLVER_BODY = `(?=let\\{statsigName:${IDENT},defaultValue:${IDENT}\\}=\\2[,;])`;
+const FLAG_RESOLVER_HEAD = `function (${IDENT})\\((${IDENT}),(${IDENT})\\)\\{`;
+const FLAG_RESOLVER_BODY =
+  `(?=let (${IDENT})=${IDENT}\\(\\)\\?\\.\\[\\2\\];if\\(\\4!==void 0&&!\\3\\?\\.ignoreEnvOverrides\\)return \\4;let ${IDENT}=\\4!==void 0\\?)`;
 const FLAG_SNAPSHOT_HEAD = `function (${IDENT})\\((${IDENT})\\)\\{`;
 // Group 4 is the env-override reader.
 const FLAG_SNAPSHOT_BODY =
@@ -2049,7 +2107,7 @@ function swapFunctionHead(source, label, patchedRe, origRe, head, prefix) {
 }
 
 const FLAG_RESOLVER_PATCHED_RE = new RegExp(
-  `${FLAG_RESOLVER_HEAD}let twdFF=\\{[^{}]*\\}\\[\\2\\.statsigName\\];if\\(twdFF!==void 0\\)return twdFF;${FLAG_RESOLVER_BODY}`,
+  `${FLAG_RESOLVER_HEAD}let twdFF=\\{[^{}]*\\}\\[\\2\\];if\\(twdFF!==void 0\\)return twdFF;${FLAG_RESOLVER_BODY}`,
   'g'
 );
 const FLAG_SNAPSHOT_PATCHED_RE = new RegExp(
@@ -2065,8 +2123,8 @@ function applyFeatureFlagsPatch(source, flagsMap, restore) {
     'Feature-flag resolver',
     FLAG_RESOLVER_PATCHED_RE,
     new RegExp(`${FLAG_RESOLVER_HEAD}${FLAG_RESOLVER_BODY}`, 'g'),
-    (m) => `function ${m[1]}(${m[2]}${m[3]}){`,
-    (m) => (enabled ? `let twdFF=${literal}[${m[2]}.statsigName];if(twdFF!==void 0)return twdFF;` : '')
+    (m) => `function ${m[1]}(${m[2]},${m[3]}){`,
+    (m) => (enabled ? `let twdFF=${literal}[${m[2]}];if(twdFF!==void 0)return twdFF;` : '')
   );
   // The snapshot patch is only meaningful next to the resolver patch.
   if (resolver.skipped) return { ...resolver, snapshotSkipped: true };
@@ -2203,10 +2261,16 @@ function hiddenCommandSite(source, name) {
   if (defs.length > 1) throw new Error(`The "${name}" command is defined ${defs.length} times; cannot unhide it safely`);
   if (defs.length === 0) return { error: `no definition of the "${name}" command in this build` };
   const fn = escapeRegex(defs[0][1]);
-  const sites = codeMatches(
-    source,
-    new RegExp(`\\.addCommand\\(${fn}\\(\\),\\{hidden:(?:!0|${escapeRegex(UNHIDE_MARK)}!1)\\}\\)`, 'g')
-  );
+  const hiddenOpt = `\\{hidden:(?:!0|${escapeRegex(UNHIDE_MARK)}!1)\\}`;
+  let sites = codeMatches(source, new RegExp(`\\.addCommand\\(${fn}\\(\\),${hiddenOpt}\\)`, 'g'));
+  if (sites.length === 0) {
+    const [from, to] = moduleSpan(source, defs[0].index);
+    const bindings = codeMatches(source, new RegExp(`(?:var|let|const) (${IDENT})=${fn}\\(\\)`, 'g'), from, to);
+    if (bindings.length === 1) {
+      const bound = escapeRegex(bindings[0][1]);
+      sites = codeMatches(source, new RegExp(`\\.addCommand\\(${bound},${hiddenOpt}\\)`, 'g'), from, to);
+    }
+  }
   if (sites.length > 1) throw new Error(`The "${name}" command is registered ${sites.length} times; cannot unhide it safely`);
   if (sites.length === 0) return { error: `"${name}" is not registered as a hidden command in this build` };
   return { site: sites[0] };
@@ -2246,7 +2310,7 @@ function applyUnhidePatch(source, choices) {
 }
 
 const unhideState = (source) => ({
-  commands: codeMatches(source, new RegExp(`\\.addCommand\\((${IDENT})\\(\\),\\{hidden:${escapeRegex(UNHIDE_MARK)}!1\\}\\)`, 'g'))
+  commands: codeMatches(source, new RegExp(`\\.addCommand\\((${IDENT}(?:\\(\\))?),\\{hidden:${escapeRegex(UNHIDE_MARK)}!1\\}\\)`, 'g'))
     .map((m) => m[1])
     .join(','),
   execHelp: source.includes(EXEC_HELP_MARK),
@@ -2441,8 +2505,6 @@ function buildPatchedSource(base, dir) {
 
   const router = applyProviderRouter(next, dir, factory);
   next = router.source;
-  const noComments = applyNoCommentsForAll(next, true);
-  next = noComments.source;
   const routerMap = readRouterByokMap(dir);
   const remap = applyRouterByokRemap(next, routerMap, Object.keys(routerMap).length > 0);
   next = remap.source;
@@ -2451,7 +2513,7 @@ function buildPatchedSource(base, dir) {
   next = flags.source;
   const unhide = applyUnhidePatch(next, readUnhide(dir));
   next = unhide.source;
-  return { next, factory, edits, router, noComments, remap, routerMap, flagsMap, flags, unhide };
+  return { next, factory, edits, router, remap, routerMap, flagsMap, flags, unhide };
 }
 
 function apply(binaryPath, dir, outputPath, dryRun, restore) {
@@ -2472,7 +2534,6 @@ function apply(binaryPath, dir, outputPath, dryRun, restore) {
     next = built.next;
     routed = built.router.routed ?? [];
     if (built.router.skipped) notes.push(`(provider router skipped: ${built.router.skipped})`);
-    if (built.noComments.skipped) notes.push('(no-comments gate not found in this droid version; skipped)');
     if (built.remap.skipped) notes.push('(custom-model resolver not found in this droid version; Auto Model remap skipped)');
     if (built.flags.skipped) notes.push('(feature-flag resolver not found in this droid version; skipped)');
     else if (built.flags.snapshotSkipped && Object.keys(built.flagsMap).length > 0) {
@@ -2507,7 +2568,6 @@ function apply(binaryPath, dir, outputPath, dryRun, restore) {
     );
   }
   const gateRows = [
-    [noCommentsWidened(source), noCommentsWidened(next), 'no-comments block for every model'],
     [applyRouterByokRemap(source, {}, false).patched, applyRouterByokRemap(next, {}, false).patched, 'Auto Model remap to BYOK custom models'],
   ];
   for (const [was, now, label] of gateRows) {

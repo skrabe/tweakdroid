@@ -77,10 +77,10 @@ try {
   writeJson('router-byok-map.json', Object.fromEntries(
     [...labels.candidates, ...labels.classifiers, ...labels.fastCandidates].map(id => [id, 'custom:tweakdroid-compatibility-probe'])
   ));
-  writeJson('feature-flags.json', { alloy_fast: true, communication_prompt_v2: false });
+  writeJson('feature-flags.json', { alloy_fast: true, cli_rules_engine: false });
   writeJson('unhide.json', Object.fromEntries(HIDDEN_COMMANDS.map(entry => [entry.name, true])));
   const dryRun = cli('--apply', '--dry-run');
-  for (const feature of ['provider router for 01/02', 'no-comments block for every model', 'Auto Model remap', 'feature flags forced', 'hidden commands shown', 'Script-tool options']) {
+  for (const feature of ['provider router for 01/02', 'Auto Model remap', 'feature flags forced', 'hidden commands shown', 'Script-tool options']) {
     assert.ok(dryRun.includes(feature), `Patch was not exercised: ${feature}`);
   }
   cli('--apply');
@@ -94,7 +94,7 @@ try {
   assert.ok(run(binary, ['exec', '--help']).includes('--tool-execution-mode'));
   const probe = () => run(binary, ['exec', '-m', '__tweakdroid_compatibility_probe__', '--list-tools'], 1);
   assert.match(probe(), /^\s+auto, auto-fast,/m);
-  writeJson('feature-flags.json', { alloy_fast: false, communication_prompt_v2: false });
+  writeJson('feature-flags.json', { alloy_fast: false, cli_rules_engine: false });
   cli('--apply');
   assert.doesNotMatch(probe(), /^\s+auto, auto-fast,/m);
   cli('--extract');
