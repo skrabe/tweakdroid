@@ -1,14 +1,11 @@
 ---
 name: bump-droid-version
-description: Update tweakdroid for a new Factory Droid release - update Droid, extract, fix drifted fingerprints, router labels and flags, re-apply, and verify the patched binary.
+description: Use when updating tweakdroid for a new Factory Droid release and verifying the patched binary.
 ---
 
 # Bump tweakdroid to a new Droid version
 
-A Droid update replaces the binary and drops every tweakdroid patch. Most
-releases only need `--extract` and `--apply`; some move prompts, router labels,
-flags, or the code tweakdroid patches. Work through the steps in order and stop
-at the first one that fails.
+A Droid update replaces the binary and removes all patches. Resolve failures before advancing to the next step.
 
 Run commands from the tweakdroid repo. If `tweakdroid` is not linked globally,
 use `node src/index.mjs` instead. Add `--binary /path/to/droid` when `droid` on
@@ -16,17 +13,9 @@ PATH is not the binary you mean.
 
 ## Ground rules
 
-- Never send a prompt to a model while checking a build unless the user asked
-  for a live smoke test. Everything below up to "Optional live smoke tests"
-  costs no model tokens.
+- Send a prompt to a model only when the user requests a live smoke test.
 - Search the binary with `grep -a` or with node. Plain BSD `grep` gives false
-  negatives on it. Prefer working on the dumped bundle (step 4).
-- Fingerprints and code anchors are authored prose and string literals, never
-  minified identifiers. Identifiers like `eh`, `HY`, `joR` change between
-  builds, and macOS and Linux builds minify differently.
-- Every code pattern tweakdroid patches must match exactly once, and every
-  patch must be removable by `--restore` from the binary alone. Keep both
-  properties when you change a pattern.
+  negatives on it. Prefer the bundle from step 3.
 - Do not make backup copies of the binary. To experiment, copy it to a temp
   directory, use `--binary` or `--output`, and delete the copy afterwards.
 
@@ -37,9 +26,7 @@ droid update
 droid --version
 ```
 
-If the binary was patched by an old tweakdroid that cannot restore it (the
-error says the markers cannot be undone in place), `droid update` or a
-reinstall gives you a clean binary.
+Extraction removes obsolete files from `~/.tweakdroid/system-prompts/`. Note distinctive text from old prompts before extracting if you need it to locate replacements.
 
 ## 2. Extract and read every warning
 
@@ -56,57 +43,35 @@ Warnings and what they mean:
   the fingerprint now matches twice, or sits too far into its literal. Go to
   step 3. One bad fingerprint aborts the whole extract.
 - `edited prompt(s) match no prompt in this Droid build` - an override in
-  `~/.tweakdroid/edited-prompts` targets a prompt Droid removed. Delete it or
-  move its content to the prompt that replaced it.
+  `~/.tweakdroid/edited-prompts` has no extracted target. Resolve fingerprint drift first.
+  If Droid removed the prompt, delete the override or move it to the replacement.
 - `the factory text behind N edited prompt(s) changed` - Droid rewrote a prompt
   you override. Diff `system-prompts/<file>` against your edit and carry over
   the upstream changes you want.
 - `neither router-byok-map.json nor native BYOK covers these Auto Model labels` -
-  router labels changed. Go to step 5.
+  an uncovered label can route to Factory’s billed endpoint. See step 5.
 - `feature-flags.json names flags this Droid build does not have` - a flag was
   renamed or removed. Go to step 6.
-- `... not found in this droid version; skipped` (provider router,
-  custom-model resolver, feature-flag resolver, snapshot override merger)
-  or `cannot unhide ...` - Droid changed code that a patch anchors on. Go to
-  step 7.
+- For a skipped provider router, check whether prompt 01 or 02 is missing. For a missing
+  custom-model resolver, feature-flag resolver, snapshot merger or `cannot unhide` warning,
+  inspect the anchors in step 7. Without the snapshot merger only resolver calls see forced flags.
 - `system-prompts were extracted from Droid X, but the binary is Droid Y` - run
   `--extract` again.
 
 ## 3. Find a new fingerprint for a drifted prompt
 
-Prompts live in the `PROMPTS` table in `src/index.mjs`. Each has a
-`fingerprint`: authored prose that occurs exactly once in the bundle and sits
-near the start of its string literal.
+Prompts live in the `PROMPTS` table in `src/index.mjs`. A `fingerprint` identifies one factory literal.
 
-1. Dump the factory bundle (tweakdroid restores it in memory first):
+Dump the factory bundle (restored in memory) and search for old text from before extraction or from Git history.
 
-   ```bash
-   tweakdroid --dump-source /tmp/droid.js
-   ```
+```bash
+tweakdroid --dump-source /tmp/droid.js
+node -e 'const s=require("fs").readFileSync("/tmp/droid.js","utf8");const q=process.argv[1];let i=-1,n=0;while((i=s.indexOf(q,i+1))!==-1){n++;console.log(i,JSON.stringify(s.slice(i-200,i+200)))}console.log("hits:",n)' 'a distinctive phrase'
+```
 
-2. Find where the prompt went. Search for a distinctive phrase from the old
-   text in `~/.tweakdroid/system-prompts/<file>` (from before the update) or
-   from git history:
+Pick authored prose near the opening quote, with no intervening quote, identifier or `${...}` expression. It must match both the source and decoded literal. Only template literals can contain real newlines. If variants share the prose, use a unique phrase or a `contentMatch` that selects exactly one decoded prompt.
 
-   ```bash
-   node -e 'const s=require("fs").readFileSync("/tmp/droid.js","utf8");const q=process.argv[1];let i=-1,n=0;while((i=s.indexOf(q,i+1))!==-1){n++;console.log(i,JSON.stringify(s.slice(i-200,i+200)))}console.log("hits:",n)' 'a distinctive phrase'
-   ```
-
-3. Pick new fingerprint text:
-   - Authored prose, never an identifier or a `${...}` expression.
-   - Exactly one hit in the bundle.
-   - Close to the start of the literal, with no quote character between the
-     literal's opening quote and the fingerprint.
-   - The fingerprint must appear both in the source text and in the decoded
-     literal, so in a `"..."` literal pick prose without a newline. Template
-     literals contain real newlines, which a fingerprint may include.
-   - The same prose can now sit in several modules (Droid duplicates small
-     helpers and keeps variant prompts side by side); pick text only the
-     target literal has.
-4. Update the entry, then run `--extract` again. Extract checks that every
-   prompt round-trips through the patcher and that no two prompts overlap.
-5. If a prompt was removed upstream, delete its `PROMPTS` entry, any matching
-   file in `prompts/edited-prompts/`, and its README mentions.
+Update `PROMPTS` and rerun `--extract` to check round trips and overlaps. For a removed prompt, delete its entry, matching file in `prompts/edited-prompts/` and README mentions.
 
 ## 4. Inspect the bundle
 
@@ -123,9 +88,8 @@ survive minification):
   with `if (v !== void 0 && !opts?.ignoreEnvOverrides) return v;`.
 - The env-override merger calls the env-override reader and copies its result
   into the snapshot object it is given
-  (`let a=T();if(!a)return;for(let[o,l]of Object.entries(a))t[o]=l`). In
-  production 0.239 builds the reader is compiled to `return null`, so
-  `FACTORY_FEATURE_FLAGS_OVERRIDES` has no effect there.
+  (`let a=T();if(!a)return;for(let[o,l]of Object.entries(a))t[o]=l`). If the reader returns `null`,
+  `FACTORY_FEATURE_FLAGS_OVERRIDES` has no effect in that build.
 - The system-message builder is exported as `buildSystemMessageBlocks:<name>`.
 - Router candidates sit next to `Router candidate reasoningEffort is not in the registry supported set`.
 - Hidden subcommands are registered with `addCommand(<factory>(),{hidden:!0})`,
@@ -139,9 +103,8 @@ tweakdroid --list-router-labels
 ```
 
 It prints `candidates`, `classifiers` (in the order Droid tries them), and
-`fastCandidates` (the `-fast` variants Auto Model Fast uses). If it prints
-`null`, the anchors in `routerLabels()` in `src/index.mjs` drifted; fix them
-from the bundle.
+`fastCandidates` (the `-fast` variants Auto Model Fast uses). If any field is
+`null` or empty, check the anchors in `routerLabels()` in `src/index.mjs` against the bundle.
 
 Then cover every label with your own custom model, in one of two ways:
 
@@ -153,7 +116,7 @@ Then cover every label with your own custom model, in one of two ways:
 List your custom model ids with `droid exec -m __probe__ --list-tools`. The
 model id is invalid on purpose: Droid prints the available models and exits
 without calling a model. Update `DEFAULT_ROUTER_LABELS` in `src/tui/helpers.mjs`
-and the label list in the README.
+to match the release.
 
 ## 6. Re-derive flags, hidden commands, and settings
 
@@ -176,11 +139,8 @@ tweakdroid --list-settings  # settings.json toggles
 - For settings, check the settings schema (search for a key such as
   `anthropicConversationCacheMode:` or `enableDroidShield:`) for renamed keys or
   enum values.
-- Some features moved from flags to server-side Statsig dynamic configs, which
-  no local flag can force (0.239: `script_tool_models` decides which models may
-  run `script_only`; `execute_risk_classifier_shadow` replaced the risk
-  classifier flag). Re-check that list too, and mark flags nothing reads any more
-  (find the catalog key, then count `.Key` references) as having no effect.
+- Mark unread flags as ineffective. Check for server-side Statsig configs such as
+  `script_tool_models` and `execute_risk_classifier_shadow`. Local flags cannot force them.
 
 ## 7. Repair a code patch
 
@@ -192,33 +152,36 @@ bundle and update the regex in `src/index.mjs`:
 - provider router: `systemMessageBuilder` and `analyzeRouterTargets`
 - unhide: `hiddenCommandSite` and `EXEC_HELP_ANCHOR`
 
-Anchor on string literals and structure, capture identifiers instead of
-hard-coding them, and make sure each pattern matches exactly once in the bundle
-(`codeMatches` throws otherwise). Each patch must have a patched form that
+Anchor on string literals and structure. Capture identifiers because they vary by build and platform. Require exactly one match per patch. `codeMatches` only filters out protected ranges. Each patch must have a patched form that
 `restoreSource` recognizes and turns back into the exact factory text.
 `--apply` refuses to write a bundle that does not parse or that does not
 restore to the factory bundle.
 
 ## 8. Apply and verify
 
-Test on a copy first:
+Update the supported version and label lists in `README.md` and the facts in `src/catalog.mjs`.
+
+Run `pnpm check` and `pnpm test:compat` (or `pnpm test:compat --binary /path/to/droid`) first.
+The compatibility test uses an isolated copy and settings. It checks prompt edits, code patches,
+TUI fallback labels, hidden commands, idempotence and byte-identical factory source restoration.
+Its invalid-model probe expects `auto, auto-fast,` with `alloy_fast` on and its absence with the
+flag off. If a patched module behaves like stock, check that `patchedBunData` cleared its Bun
+bytecode pointer and source hash.
+
+Walk through every TUI view and test Apply on a temporary copy. Droid Settings and Native Auto
+BYOK write `~/.factory/settings.json` directly even with `--binary`. Isolate both settings and
+tweakdroid configuration for the walkthrough.
 
 ```bash
-tweakdroid --dump-source /tmp/droid.js                    # factory bundle, if step 3 did not make it
-cp "$(command -v droid)" /tmp/droid-test
-tweakdroid --apply --binary /tmp/droid-test
-tweakdroid --apply --dry-run --binary /tmp/droid-test     # must print: Dry run: no changes.
-tweakdroid --binary /tmp/droid-test                       # TUI: walk through every view (Apply there patches the copy)
-tweakdroid --restore --binary /tmp/droid-test
-tweakdroid --dump-source /tmp/restored.js --binary /tmp/droid-test
-cmp /tmp/restored.js /tmp/droid.js                        # restore is byte-identical
-rm /tmp/restored.js                                       # keep /tmp/droid-test for the probe below
+scratch=$(mktemp -d)
+mkdir -p "$scratch/.factory"
+if [ -f ~/.factory/settings.json ]; then cp ~/.factory/settings.json "$scratch/.factory/settings.json"; fi
+cp -R ~/.tweakdroid "$scratch/config"
+cp "$(which droid)" "$scratch/droid"
+FACTORY_HOME_OVERRIDE="$scratch" tweakdroid --dir "$scratch/config" --binary "$scratch/droid"
 ```
 
-The TUI's Droid Settings and Native Auto BYOK views write
-`~/.factory/settings.json` directly. To try them without touching your real
-settings, run the TUI with `FACTORY_HOME_OVERRIDE=/tmp/fh` and a copy of the file
-at `/tmp/fh/.factory/settings.json`.
+Remove the temporary directory after testing.
 
 Then apply to the real binary and check both inverse dry-runs:
 
@@ -227,26 +190,8 @@ tweakdroid --apply
 tweakdroid --apply --dry-run      # Dry run: no changes.
 tweakdroid --restore --dry-run    # Dry run: source would change.
 droid --version                   # the new version
-codesign -v "$(command -v droid)" # macOS only; silent on success
+codesign -v "$(which droid)" # macOS only; silent on success
 ```
-
-Probe that the patched modules run, still without calling a model. Droid's own
-`FACTORY_FEATURE_FLAGS_OVERRIDES` is inert in production builds (step 4), so
-compare a forced flag on the test copy with the factory binary instead. On the
-copy from the step above, with a scratch config folder:
-
-```bash
-cp -R ~/.tweakdroid /tmp/twd-test
-tweakdroid --dir /tmp/twd-test --flag alloy_fast=on --unhide rules=on --binary /tmp/droid-test
-tweakdroid --dir /tmp/twd-test --apply --binary /tmp/droid-test
-/tmp/droid-test exec -m __probe__ --list-tools | grep -m1 -o '^  auto, auto-fast,'   # present only on the patched copy
-/tmp/droid-test --help | grep '^  rules'                                         # unhidden command is listed
-rm -rf /tmp/twd-test /tmp/droid-test
-```
-
-A patched module that still behaves like the factory one means Bun ran its
-precompiled bytecode: check that `patchedBunData` cleared that module's
-bytecode pointer and source hash.
 
 Restart running Droid sessions: they keep the old code in memory.
 
@@ -289,16 +234,8 @@ request; do not ask the model to describe its own prompt.
 
 ## Finish
 
-- Update the supported version and label lists in `README.md`, and the facts in
-  `src/catalog.mjs`.
-- Run `pnpm check` (`node --check` on every source file).
-- Run `pnpm test:compat` (or `pnpm test:compat --binary /path/to/droid`). It
-  exercises all prompt edits and code patches on a temporary binary with isolated
-  settings, checks runtime flag ON/OFF behavior without model calls, and verifies
-  idempotence and exact factory-source restoration. It also checks that the TUI
-  fallback router labels match the release being verified.
-- Commit and push without asking: once `pnpm check` and `pnpm test:compat`
+- Once `pnpm check` and `pnpm test:compat`
   pass and `--apply` succeeded on the real binary, commit everything on `main`
   as `Support Droid X.Y.Z` (one commit per version, with a short body listing
-  what drifted), then `git pull --rebase` and `git push`. Do not push if any
+  what drifted), then run `git pull --rebase` and `git push` without asking. Do not push if any
   check failed; report the failure instead.
